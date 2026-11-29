@@ -5,7 +5,7 @@ import {
   formatDateTime, formatDateLabel, parsePrice,
   BrandType, Service, Booking, BookingStatus, AppMode, ScheduleSettings, Client,
 } from './types';
-import { Car } from 'lucide-react';
+import { Car, Phone } from 'lucide-react';
 import {
   supabase, DEFAULT_SCHEDULE,
   fetchServices,
@@ -31,6 +31,31 @@ function toLocalDateString(date: Date): string {
 function parseLocalDate(dateStr: string): Date {
   const [y, m, d] = dateStr.split('-').map(Number);
   return new Date(y, m - 1, d);
+}
+
+// ===== Единая маска российского телефона: +7 (XXX) XXX-XX-XX =====
+// Оставляет только цифры, сводит 8…/7… и ввод с кода оператора (9…) к 10 цифрам номера
+function formatPhoneMask(value: string): string {
+  const digits = (value || '').replace(/\D/g, '');
+  if (!digits) return '';
+  let local = digits.startsWith('8') || digits.startsWith('7') ? digits.slice(1) : digits;
+  local = local.slice(0, 10);
+  if (!local) return '+7 (';
+  let out = `+7 (${local.slice(0, 3)}`;
+  if (local.length > 3) out += `) ${local.slice(3, 6)}`;
+  if (local.length > 6) out += `-${local.slice(6, 8)}`;
+  if (local.length > 8) out += `-${local.slice(8, 10)}`;
+  return out;
+}
+
+// Номер введён полностью: 11 цифр вместе с кодом страны
+function isPhoneComplete(value: string): boolean {
+  return (value || '').replace(/\D/g, '').length === 11;
+}
+
+// Фокус на пустом поле сразу показывает начало маски
+function phoneOnFocus(value: string, apply: (next: string) => void) {
+  if (!(value || '').trim()) apply('+7 (');
 }
 
 
@@ -259,6 +284,24 @@ const Header: React.FC<{
               <p className="text-sm text-gray-500 truncate">{brand.subtitle}</p>
               <p className="text-xs text-gray-500 truncate">{ADDRESS}</p>
             </div>
+          </div>
+
+          {/* Телефон и быстрый звонок */}
+          <div className="flex items-center justify-between gap-2 border-t border-gray-100 pt-2">
+            <a
+              href="tel:+79117657070"
+              className="inline-flex items-center gap-1.5 text-base sm:text-lg font-bold text-gray-900 tracking-wide transition hover:text-emerald-700"
+            >
+              <Phone className="w-4 h-4 text-emerald-600 shrink-0" aria-hidden="true" />
+              +7 911 765-70-70
+            </a>
+            <a
+              href="tel:+79117657070"
+              className="bg-emerald-600 hover:bg-emerald-700 text-white font-medium px-3 py-1.5 rounded-lg inline-flex items-center gap-1.5 text-sm shadow-sm transition"
+            >
+              <Phone className="w-4 h-4" aria-hidden="true" />
+              Позвонить
+            </a>
           </div>
 
         </div>
@@ -691,8 +734,16 @@ const StepContact: React.FC<{
         </div>
 
         <div className="relative">
-          <input type="tel" placeholder="+7..." value={formData.phone || ''}
-            onChange={e => onChange('phone', e.target.value)} className={inputCls} />
+          <input
+            type="tel"
+            inputMode="tel"
+            autoComplete="tel"
+            placeholder="+7 (___) ___-__-__"
+            value={formData.phone || ''}
+            onFocus={() => phoneOnFocus(formData.phone || '', next => onChange('phone', next))}
+            onChange={e => onChange('phone', formatPhoneMask(e.target.value))}
+            className={inputCls}
+          />
           <span className="absolute left-3 top-1/2 -translate-y-1/2 text-lg pointer-events-none">📞</span>
         </div>
 
@@ -1084,7 +1135,7 @@ const ManualAddModal: React.FC<{
   };
 
   const handleCreateClient = () => {
-    if (!newName || !newPhone) return;
+    if (!newName || !isPhoneComplete(newPhone)) return;
     const client: Client = {
       id: Date.now().toString(),
       name: newName,
@@ -1177,7 +1228,16 @@ const ManualAddModal: React.FC<{
         {step === 'new_client' && (
           <div className="flex-1 overflow-y-auto p-4">
             <input type="text" placeholder="Имя" value={newName} onChange={e => setNewName(e.target.value)} className={inputCls} />
-            <input type="tel" placeholder="Телефон" value={newPhone} onChange={e => setNewPhone(e.target.value)} className={inputCls} />
+            <input
+              type="tel"
+              inputMode="tel"
+              autoComplete="tel"
+              placeholder="+7 (___) ___-__-__"
+              value={newPhone}
+              onFocus={() => phoneOnFocus(newPhone, setNewPhone)}
+              onChange={e => setNewPhone(formatPhoneMask(e.target.value))}
+              className={inputCls}
+            />
             <input type="text" placeholder="Марка авто" value={newCarMake} onChange={e => setNewCarMake(e.target.value)} className={inputCls} />
             <input type="text" placeholder="Модель авто" value={newCarModel} onChange={e => setNewCarModel(e.target.value)} className={inputCls} />
           </div>
@@ -1256,8 +1316,8 @@ const ManualAddModal: React.FC<{
               </button>
               <button
                 onClick={handleCreateClient}
-                disabled={!newName || !newPhone}
-                className={`flex-1 py-2.5 rounded font-medium text-sm transition ${(!newName || !newPhone) ? 'bg-gray-300 text-gray-500 cursor-not-allowed' : 'bg-purple-700 text-white hover:opacity-90'}`}
+                disabled={!newName || !isPhoneComplete(newPhone)}
+                className={`flex-1 py-2.5 rounded font-medium text-sm transition ${(!newName || !isPhoneComplete(newPhone)) ? 'bg-gray-300 text-gray-500 cursor-not-allowed' : 'bg-purple-700 text-white hover:opacity-90'}`}
               >
                 Далее
               </button>
@@ -1299,7 +1359,8 @@ const BookingDetailsModal: React.FC<{
   const [time, setTime] = useState(booking.time);
   const [endTime, setEndTime] = useState(getBookingEndTime(booking, services));
   const [name, setName] = useState(booking.name);
-  const [phone, setPhone] = useState(booking.phone);
+  const [phone, setPhone] = useState(formatPhoneMask(booking.phone));
+  const [phoneError, setPhoneError] = useState(false);
   const [carMake, setCarMake] = useState(booking.carMake);
   const [carModel, setCarModel] = useState(booking.carModel);
   const [serviceName, setServiceName] = useState(booking.serviceName);
@@ -1313,7 +1374,8 @@ const BookingDetailsModal: React.FC<{
     setTime(booking.time);
     setEndTime(getBookingEndTime(booking, services));
     setName(booking.name);
-    setPhone(booking.phone);
+    setPhone(formatPhoneMask(booking.phone));
+    setPhoneError(false);
     setCarMake(booking.carMake);
     setCarModel(booking.carModel);
     setServiceName(booking.serviceName);
@@ -1338,6 +1400,11 @@ const BookingDetailsModal: React.FC<{
   const inputCls = "w-full px-3 py-2 bg-white border border-gray-300 rounded text-gray-900 text-sm focus:outline-none focus:ring-1 focus:ring-purple-500";
 
   const handleSave = () => {
+    // Телефон клиента обязателен: требуем все 11 цифр номера
+    if (!isPersonal && !isPhoneComplete(phone)) {
+      setPhoneError(true);
+      return;
+    }
     // Конец должен быть строго позже начала: иначе нормализуем интервал (минимум 1 минута),
     // чтобы сохранённые endTime/duration не расходились с высотой карточки на сетке.
     const startMin = timeToMinutes(time);
@@ -1454,10 +1521,13 @@ const BookingDetailsModal: React.FC<{
               <div className="flex gap-2">
                 <input
                   type="tel"
+                  inputMode="tel"
+                  autoComplete="tel"
                   value={phone}
-                  onChange={e => setPhone(e.target.value)}
+                  onFocus={() => phoneOnFocus(phone, setPhone)}
+                  onChange={e => { setPhone(formatPhoneMask(e.target.value)); setPhoneError(false); }}
                   className={inputCls}
-                  placeholder="+7..."
+                  placeholder="+7 (___) ___-__-__"
                 />
                 {phoneClean && (
                   <a
@@ -1469,6 +1539,9 @@ const BookingDetailsModal: React.FC<{
                   </a>
                 )}
               </div>
+              {phoneError && (
+                <p className="mt-1 text-xs text-red-600">Введите номер полностью: +7 (___) ___-__-__</p>
+              )}
             </div>
 
             {/* Автомобиль */}
@@ -1743,7 +1816,7 @@ const ClientModal: React.FC<{
   useEffect(() => {
     if (client) {
       setName(client.name || '');
-      setPhone(client.phone || '');
+      setPhone(formatPhoneMask(client.phone || ''));
       setCarMake(client.carMake || '');
       setCarModel(client.carModel || '');
     } else {
@@ -1757,7 +1830,7 @@ const ClientModal: React.FC<{
   if (!isOpen) return null;
 
   const handleSave = () => {
-    if (!name || !phone) return;
+    if (!name || !isPhoneComplete(phone)) return;
     const newClient: Client = {
       id: client ? client.id : Date.now().toString(),
       name,
@@ -1791,7 +1864,16 @@ const ClientModal: React.FC<{
           </div>
           <div>
             <label className="block text-xs text-gray-600 mb-1">Телефон</label>
-            <input type="tel" value={phone} onChange={e => setPhone(e.target.value)} className={inputCls} placeholder="+7..." />
+            <input
+              type="tel"
+              inputMode="tel"
+              autoComplete="tel"
+              value={phone}
+              onFocus={() => phoneOnFocus(phone, setPhone)}
+              onChange={e => setPhone(formatPhoneMask(e.target.value))}
+              className={inputCls}
+              placeholder="+7 (___) ___-__-__"
+            />
           </div>
           <div>
             <label className="block text-xs text-gray-600 mb-1">Марка авто</label>
@@ -3014,7 +3096,7 @@ const App: React.FC = () => {
       setContactForm(prev => ({
         ...prev,
         name: savedProfile.name || prev.name || '',
-        phone: savedProfile.phone || prev.phone || '',
+        phone: savedProfile.phone ? formatPhoneMask(savedProfile.phone) : (prev.phone || ''),
         carMake: savedProfile.carMake || prev.carMake || '',
         carModel: savedProfile.carModel || prev.carModel || '',
       }));
@@ -3293,7 +3375,7 @@ const App: React.FC = () => {
     let missingField: string | null = null;
     if (!contactForm.name || contactForm.name.trim().length < 2) {
       missingField = 'Имя (минимум 2 символа)';
-    } else if (phoneDigits.length < 10) {
+    } else if (phoneDigits.length !== 11) {
       missingField = 'Корректный номер телефона';
     }
     if (missingField) {
@@ -3588,7 +3670,7 @@ const App: React.FC = () => {
     return [...ownBookings].sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time))[0];
   }, [ownBookings]);
 
-  const canBook = !!(selectedDate && selectedTime && selectedServices.length > 0 && contactForm.name && contactForm.phone);
+  const canBook = !!(selectedDate && selectedTime && selectedServices.length > 0 && contactForm.name && isPhoneComplete(contactForm.phone || ''));
 
   return (
     <div className="min-h-screen bg-gray-100 text-gray-900 font-sans">
