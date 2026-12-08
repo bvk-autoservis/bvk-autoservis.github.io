@@ -68,6 +68,70 @@ export const INITIAL_SERVICES: Service[] = [
   { id: 'gbo-valves', name: 'Регулировка клапанов под ГБО', price: 'от 3000 ₽', duration: 120, brand: 'gbo' },
 ];
 
+// ===== Таймауты и локальный кэш (защита от пустого экрана при слабой связи) =====
+
+export const SERVICES_CACHE_KEY = 'bvk_services_cache';
+export const BOOKINGS_CACHE_KEY = 'bvk_bookings_cache';
+
+/** Сколько ждём ответ Supabase, прежде чем показать сохранённые данные. */
+const LOAD_TIMEOUT_MS = 6000;
+
+function withTimeout<T>(thenable: PromiseLike<T>, ms: number = LOAD_TIMEOUT_MS): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(
+      () => reject(new Error('Превышено время ожидания ответа сервера')),
+      ms
+    );
+    Promise.resolve(thenable).then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (reason) => {
+        clearTimeout(timer);
+        reject(reason);
+      }
+    );
+  });
+}
+
+function readArrayCache<T>(key: string): T[] | null {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) && parsed.length > 0 ? (parsed as T[]) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeArrayCache<T>(key: string, value: T[]): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // localStorage переполнен или недоступен — работаем без кэша
+  }
+}
+
+/** Последний успешно загруженный каталог услуг (null, если кэша нет). */
+export function loadServicesCache(): Service[] | null {
+  return readArrayCache<Service>(SERVICES_CACHE_KEY);
+}
+
+export function saveServicesCache(services: Service[]): void {
+  writeArrayCache(SERVICES_CACHE_KEY, services);
+}
+
+/** Последние успешно загруженные записи журнала мастера. */
+export function loadBookingsCache(): Booking[] | null {
+  return readArrayCache<Booking>(BOOKINGS_CACHE_KEY);
+}
+
+export function saveBookingsCache(bookings: Booking[]): void {
+  writeArrayCache(BOOKINGS_CACHE_KEY, bookings);
+}
+
 // ===== Services =====
 
 /**
@@ -77,6 +141,10 @@ export const INITIAL_SERVICES: Service[] = [
  * каталог в этом случае отдаётся из константы.
  */
 export async function fetchServices(): Promise<Service[]> {
+  return withTimeout(fetchServicesUncached());
+}
+
+async function fetchServicesUncached(): Promise<Service[]> {
   const { data, error } = await supabase
     .from('services')
     .select('*')

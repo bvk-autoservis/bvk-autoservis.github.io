@@ -14,9 +14,13 @@ import {
   fetchClients, saveClient as saveClientToDb, deleteClient as deleteClientFromDb,
   fetchBookings, createBooking, createPublicBooking, updateBookingRecord, deleteBookingRecord,
   fetchBusySlots,
+  INITIAL_SERVICES,
+  loadServicesCache, saveServicesCache,
+  loadBookingsCache, saveBookingsCache,
 } from './lib/supabase';
 import AuthModal from './components/AuthModal';
 import PwaInstallBanner from './components/PwaInstallBanner';
+import ConnectionStatusBanner from './components/ConnectionStatusBanner';
 import { bookingFromRow } from './lib/mappers';
 
 
@@ -297,7 +301,7 @@ const Header: React.FC<{
             </a>
             <a
               href="tel:+79117657070"
-              className="bg-emerald-600 hover:bg-emerald-700 text-white font-medium px-3 py-1.5 rounded-lg inline-flex items-center gap-1.5 text-sm shadow-sm transition"
+              className="bg-[#16a34a] hover:bg-[#15803d] text-white font-medium px-3 py-1.5 rounded-lg inline-flex items-center gap-1.5 text-sm shadow-sm transition"
             >
               <Phone className="w-4 h-4" aria-hidden="true" />
               Позвонить
@@ -337,7 +341,9 @@ const StepServices: React.FC<{
   onOpenTimeSelection: () => void;
   services: Service[];
   isBookingSectionVisible: boolean;
-}> = ({ brand, selected, onToggle, onOpenTimeSelection, services, isBookingSectionVisible }) => {
+  isOffline: boolean;
+  onRefreshServices: () => void;
+}> = ({ brand, selected, onToggle, onOpenTimeSelection, services, isBookingSectionVisible, isOffline, onRefreshServices }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [plateEntering, setPlateEntering] = useState(false);
 
@@ -396,6 +402,14 @@ const StepServices: React.FC<{
       </div>
 
       <div className="bg-white rounded shadow border border-gray-300 overflow-hidden">
+        {isOffline && (
+          <div className="border-b border-amber-200 p-2">
+            <ConnectionStatusBanner
+              message="Слабая связь с сервером — показан сохранённый каталог"
+              onRetry={onRefreshServices}
+            />
+          </div>
+        )}
         {brandServices.map((svc, idx) => {
           const checked = selected.includes(svc.id);
           return (
@@ -2976,7 +2990,11 @@ const removeAdminHash = () => {
 const App: React.FC = () => {
   const [activeBrand, setActiveBrand] = useState<BrandType>('bvk');
   const [mode, setMode] = useState<AppMode>('client');
-  const [bookings, setBookings] = useState<Booking[]>([]);
+  // Журнал стартует из кэша последних загруженных записей (если он есть)
+  const [bookings, setBookings] = useState<Booking[]>(() => loadBookingsCache() ?? []);
+  // Статус связи журнала: при обрыве показываем сохранённые записи, а не пустой экран
+  const [isJournalOffline, setIsJournalOffline] = useState(false);
+  const [journalReloadKey, setJournalReloadKey] = useState(0);
   const [session, setSession] = useState<Session | null>(null);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [adminRequested, setAdminRequested] = useState(false);
@@ -3054,7 +3072,9 @@ const App: React.FC = () => {
   const [prefillBrand, setPrefillBrand] = useState<BrandType>('bvk');
   const [prefillDate, setPrefillDate] = useState<string>('');
   const [detailsBooking, setDetailsBooking] = useState<Booking | null>(null);
-  const [services, setServices] = useState<Service[]>([]);
+  // Каталог сразу берём из кэша, а без кэша — из резервного списка услуг
+  const [services, setServices] = useState<Service[]>(() => loadServicesCache() ?? INITIAL_SERVICES);
+  const [isServicesOffline, setIsServicesOffline] = useState(false);
   const [clients, setClients] = useState<Client[]>([]);
   const [scheduleSettings, setScheduleSettings] = useState<ScheduleSettings>(DEFAULT_SCHEDULE);
   const [actionSheetData, setActionSheetData] = useState<{ date: string; time: string; existingBooking?: Booking } | null>(null);
@@ -3071,9 +3091,15 @@ const App: React.FC = () => {
     (async () => {
       try {
         const loadedServices = await fetchServices();
-        if (!cancelled) setServices(loadedServices);
+        if (!cancelled) {
+          setServices(loadedServices);
+          saveServicesCache(loadedServices);
+          setIsServicesOffline(false);
+        }
       } catch (e) {
         console.error('Не удалось загрузить услуги из Supabase', e);
+        // Не затираем каталог: показываем кэш/резервный список и плашку связи
+        if (!cancelled) setIsServicesOffline(true);
       }
       try {
         const loadedSchedule = await fetchScheduleSettings();
@@ -3121,6 +3147,19 @@ const App: React.FC = () => {
       cancelled = true;
     };
   }, []);
+
+  // Ручное обновление каталога услуг при слабой связи (кнопка «Обновить»)
+  const refreshServices = async () => {
+    try {
+      const loadedServices = await fetchServices();
+      setServices(loadedServices);
+      saveServicesCache(loadedServices);
+      setIsServicesOffline(false);
+    } catch (e) {
+      console.error('Не удалось обновить услуги из Supabase', e);
+      setIsServicesOffline(true);
+    }
+  };
 
   // Сессия мастера (Supabase Auth) с постоянным сохранением
   useEffect(() => {
@@ -3190,23 +3229,35 @@ const App: React.FC = () => {
         const [loadedBookings, loadedClients] = await Promise.all([fetchBookings(), fetchClients()]);
         if (!cancelled) {
           setBookings(loadedBookings);
+          saveBookingsCache(loadedBookings);
           setClients(loadedClients);
+          setIsJournalOffline(false);
         }
         // Повторная загрузка услуг: пустую таблицу мастер заполняет стартовым каталогом
         try {
           const loadedServices = await fetchServices();
-          if (!cancelled) setServices(loadedServices);
+          if (!cancelled) {
+            setServices(loadedServices);
+            saveServicesCache(loadedServices);
+            setIsServicesOffline(false);
+          }
         } catch (e) {
           console.error('Не удалось обновить услуги после входа', e);
         }
       } catch (e) {
         console.error('Не удалось загрузить данные журнала из Supabase', e);
+        // Обрыв связи: мастер видит последние сохранённые записи, а не пустой экран
+        if (!cancelled) {
+          setIsJournalOffline(true);
+          const cachedBookings = loadBookingsCache();
+          if (cachedBookings) setBookings(cachedBookings);
+        }
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [session]);
+  }, [session, journalReloadKey]);
 
   // Realtime: новые заявки с сайта и изменения появляются в журнале без F5
   useEffect(() => {
@@ -3701,6 +3752,14 @@ const App: React.FC = () => {
         )}
 
         <main className={mode === 'journal' ? '' : 'pb-20'}>
+          {mode === 'journal' && isJournalOffline && (
+            <div className="px-4 pt-3">
+              <ConnectionStatusBanner
+                message="Слабая связь с сервером — показан сохранённый журнал"
+                onRetry={() => setJournalReloadKey(k => k + 1)}
+              />
+            </div>
+          )}
           {mode === 'journal' ? (
             <JournalMode
               bookings={bookings}
@@ -3739,6 +3798,8 @@ const App: React.FC = () => {
                 onOpenTimeSelection={handleOpenTimeSelection}
                 services={services}
                 isBookingSectionVisible={isBookingSectionVisible}
+                isOffline={isServicesOffline}
+                onRefreshServices={refreshServices}
               />
 
               {selectedServices.length > 0 && isTimeSelectionOpen && (
